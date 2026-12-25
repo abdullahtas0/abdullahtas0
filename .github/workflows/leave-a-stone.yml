@@ -1,0 +1,49 @@
+name: leave a stone
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+
+# One run at a time. Each run handles every waiting issue, so a skipped run loses nothing.
+concurrency:
+  group: leave-a-stone
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  stone:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.issue.title, 'Leave a stone')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Put the stones on the pile
+        run: |
+          gh api --paginate --slurp "repos/$REPO/issues?state=open&per_page=100" | jq 'add // []' > "$RUNNER_TEMP/issues.json"
+          node tools/leave-stone.mjs add "$RUNNER_TEMP/issues.json" "$RUNNER_TEMP/replies.json"
+
+      - name: Save the pile
+        run: |
+          git add assets/stones
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Add a visitor stone to the pile."
+          git push || { git pull --rebase && git push; }
+
+      - name: Answer and close
+        run: |
+          jq -c '.[]' "$RUNNER_TEMP/replies.json" | while read -r reply; do
+            number=$(jq -r .number <<<"$reply")
+            jq '{body}' <<<"$reply" | gh api "repos/$REPO/issues/$number/comments" --input - > /dev/null
+            gh api -X PATCH "repos/$REPO/issues/$number" -f state=closed -f state_reason=completed > /dev/null
+          done
